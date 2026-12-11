@@ -1,0 +1,69 @@
+# Decides whether a pull request's checks should run, following the branch flow
+#   feature -> dev -> release/* -> main
+# Promotion pull requests (release/* -> main, main/release/* -> dev, main/dev -> release/*) carry code that was
+# already checked on its way up, so they skip the checks.
+#
+#   jobs:
+#     flow:
+#       uses: ketpsi-net/Workflows/.github/workflows/branch-flow.yml@v1
+#     tests:
+#       needs: flow
+#       if: needs.flow.outputs.should-run == 'true'
+
+name: Branch flow
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner label.
+        type: string
+        default: ubuntu-latest
+      main-branch:
+        description: The stable branch.
+        type: string
+        default: main
+      development-branch:
+        description: The integration branch.
+        type: string
+        default: dev
+      release-branch-pattern:
+        description: Bash glob of release branches.
+        type: string
+        default: release/*
+    outputs:
+      should-run:
+        description: "'true' when the pull request's checks should run."
+        value: ${{ jobs.decide.outputs.should-run }}
+
+permissions: {}
+
+jobs:
+  decide:
+    runs-on: ${{ inputs.runs-on }}
+    outputs:
+      should-run: ${{ steps.decide.outputs.should-run }}
+    steps:
+      - name: Decide
+        id: decide
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+          MAIN: ${{ inputs.main-branch }}
+          DEV: ${{ inputs.development-branch }}
+          RELEASE: ${{ inputs.release-branch-pattern }}
+        shell: bash
+        run: |
+          # shellcheck disable=SC2053
+          run=false
+          if [[ -z $BASE ]]; then
+            run=true                                                   # not a pull request
+          elif [[ $BASE == "$MAIN" ]]; then
+            [[ $HEAD == $RELEASE ]] || run=true
+          elif [[ $BASE == "$DEV" ]]; then
+            [[ $HEAD == "$MAIN" || $HEAD == $RELEASE ]] || run=true
+          elif [[ $BASE == $RELEASE ]]; then
+            [[ $HEAD == "$MAIN" || $HEAD == "$DEV" ]] || run=true
+          fi
+          echo "$HEAD -> $BASE: should-run=$run"
+          echo "should-run=$run" >> "$GITHUB_OUTPUT"

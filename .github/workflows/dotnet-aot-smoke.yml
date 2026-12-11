@@ -1,0 +1,106 @@
+# Publishes an app with Native AOT, fails on trim and AOT warnings (IL2xxx/IL3xxx), then runs the binary.
+# Linux runners need clang and zlib1g-dev for the Native AOT toolchain.
+#
+#   jobs:
+#     aot:
+#       uses: ketpsi-net/Workflows/.github/workflows/dotnet-aot-smoke.yml@v1
+#       with:
+#         project: benchmarks/KetPsi.Endpoints.Http.AotSmoke/KetPsi.Endpoints.Http.AotSmoke.csproj
+#         run-arguments: --smoke
+
+name: Native AOT smoke test
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: Project to publish.
+        type: string
+        required: true
+      frameworks:
+        description: JSON array of target frameworks to publish, one job each. '[""]' publishes the project's default.
+        type: string
+        default: '[""]'
+      runtime:
+        description: Runtime identifier.
+        type: string
+        default: linux-x64
+      executable:
+        description: Name of the published binary, when the assembly name differs from the project file name.
+        type: string
+        default: ''
+      run-arguments:
+        description: Arguments passed to the published binary.
+        type: string
+        default: ''
+      fail-on-warnings:
+        description: Fail when the publish reports trim or AOT warnings.
+        type: boolean
+        default: true
+      runs-on:
+        description: Runner label.
+        type: string
+        default: self-hosted
+      dotnet-version:
+        description: SDK version(s) for actions/setup-dotnet, one per line. May be combined with global-json-file.
+        type: string
+        default: 11.x
+      global-json-file:
+        description: global.json pinning the SDK, e.g. global.json.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  aot:
+    runs-on: ${{ inputs.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: ${{ fromJSON(inputs.frameworks) }}
+    name: aot ${{ matrix.framework }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+          global-json-file: ${{ inputs.global-json-file }}
+
+      - name: Publish with Native AOT
+        shell: bash
+        env:
+          PROJECT: ${{ inputs.project }}
+          FRAMEWORK: ${{ matrix.framework }}
+          RUNTIME: ${{ inputs.runtime }}
+        run: |
+          set -o pipefail
+          args=(-c Release -r "$RUNTIME" -o aot-out -nologo)
+          if [ -n "$FRAMEWORK" ]; then args+=(--framework "$FRAMEWORK"); fi
+          dotnet publish "$PROJECT" "${args[@]}" 2>&1 | tee publish.log
+
+      - name: Check trim and AOT warnings
+        if: inputs.fail-on-warnings
+        shell: bash
+        run: |
+          if grep -E "warning IL[23][0-9]{3}" publish.log; then
+            echo "::error::Native AOT publish reported trim or AOT warnings."
+            exit 1
+          fi
+          echo "No trim or AOT warnings."
+
+      - name: Run
+        shell: bash
+        env:
+          PROJECT: ${{ inputs.project }}
+          EXECUTABLE: ${{ inputs.executable }}
+          RUN_ARGUMENTS: ${{ inputs.run-arguments }}
+        run: |
+          set -euo pipefail
+          name=${EXECUTABLE:-$(basename "$PROJECT" .csproj)}
+          exe="aot-out/$name"
+          [ -f "$exe" ] || exe="aot-out/$name.exe"
+          # shellcheck disable=SC2086
+          "./$exe" $RUN_ARGUMENTS

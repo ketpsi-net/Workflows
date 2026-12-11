@@ -1,0 +1,157 @@
+# Builds and tests a .NET repository, with optional code coverage (merged into one Cobertura report with a
+# minimum) and an optional pack of every packable project.
+#
+#   jobs:
+#     tests:
+#       uses: ketpsi-net/Workflows/.github/workflows/dotnet-tests.yml@v1
+#       permissions:
+#         contents: read
+#         checks: write
+#         pull-requests: write
+#       with:
+#         test-projects: |
+#           tests/KetPsi.Mediator.Tests/KetPsi.Mediator.Tests.csproj
+#         coverage-minimum: 45
+
+name: .NET tests
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner label.
+        type: string
+        default: self-hosted
+      dotnet-version:
+        description: SDK version(s) for actions/setup-dotnet, one per line. May be combined with global-json-file.
+        type: string
+        default: 11.x
+      global-json-file:
+        description: global.json pinning the SDK, e.g. global.json.
+        type: string
+        default: ''
+      test-projects:
+        description: Test projects, one per line. Empty builds and tests the whole solution in the root folder.
+        type: string
+        default: ''
+      configuration:
+        description: Build configuration.
+        type: string
+        default: Release
+      report:
+        description: >
+          Write TRX results and publish them as a check. Needs the VSTest runner; turn it off for projects on
+          Microsoft.Testing.Platform (global.json "test": { "runner": "Microsoft.Testing.Platform" }).
+        type: boolean
+        default: true
+      coverage:
+        description: Collect code coverage and publish a merged Cobertura report. Needs the VSTest runner.
+        type: boolean
+        default: true
+      coverage-minimum:
+        description: Minimum line coverage in percent; 0 reports without a minimum.
+        type: number
+        default: 0
+      coverage-assembly-filters:
+        description: ReportGenerator assembly filters.
+        type: string
+        default: -*.Tests;-*Tests*
+      pack:
+        description: Pack every packable project and upload the packages as the "packages" artifact.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
+jobs:
+  test:
+    runs-on: ${{ inputs.runs-on }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+          global-json-file: ${{ inputs.global-json-file }}
+
+      - name: Build and test
+        shell: bash
+        env:
+          TEST_PROJECTS: ${{ inputs.test-projects }}
+          CONFIGURATION: ${{ inputs.configuration }}
+          COVERAGE: ${{ inputs.coverage }}
+          REPORT: ${{ inputs.report }}
+        run: |
+          set -euo pipefail
+          coverage=()
+          if [ "$COVERAGE" = "true" ]; then coverage=(--collect "Code Coverage;Format=Cobertura"); fi
+          results() {  # results <directory> <trx file name>
+            if [ "$REPORT" = "true" ] || [ "$COVERAGE" = "true" ]; then printf '%s\n' --results-directory "$1"; fi
+            if [ "$REPORT" = "true" ]; then printf '%s\n' --logger "trx${2:+;LogFileName=$2}"; fi
+          }
+
+          mapfile -t projects < <(printf '%s\n' "$TEST_PROJECTS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$' || true)
+
+          if [ ${#projects[@]} -eq 0 ]; then
+            dotnet build -c "$CONFIGURATION"
+            mapfile -t extra < <(results TestResults "")  # one TRX per project, named by the logger
+            dotnet test -c "$CONFIGURATION" --no-build "${coverage[@]}" "${extra[@]}"
+            exit 0
+          fi
+
+          failed=0
+          for proj in "${projects[@]}"; do
+            name=$(basename "$proj" .csproj)
+            echo "::group::$name"
+            mapfile -t extra < <(results "TestResults/$name" "$name.trx")
+            dotnet test "$proj" -c "$CONFIGURATION" "${coverage[@]}" "${extra[@]}" || failed=1
+            echo "::endgroup::"
+          done
+          exit $failed
+
+      - name: Test report
+        if: ${{ inputs.report && !cancelled() }}
+        uses: dorny/test-reporter@v2
+        with:
+          name: Test results
+          path: TestResults/**/*.trx
+          reporter: dotnet-trx
+          fail-on-error: false
+          fail-on-empty: false
+
+      - name: Merge coverage
+        if: ${{ inputs.coverage && !cancelled() }}
+        shell: bash
+        env:
+          FILTERS: ${{ inputs.coverage-assembly-filters }}
+        run: |
+          set -euo pipefail
+          dotnet tool update -g dotnet-reportgenerator-globaltool
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          # The built-in collector names its files cobertura.xml (or *.cobertura.xml).
+          reportgenerator -reports:"TestResults/**/*cobertura*.xml" -targetdir:CoverageReport \
+            -reporttypes:"Cobertura;MarkdownSummaryGithub" -assemblyfilters:"$FILTERS"
+          cat CoverageReport/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Coverage report
+        if: ${{ inputs.coverage && github.event_name == 'pull_request' && !cancelled() }}
+        uses: 5monkeys/cobertura-action@master
+        with:
+          path: CoverageReport/Cobertura.xml
+          minimum_coverage: ${{ inputs.coverage-minimum }}
+          fail_below_threshold: ${{ inputs.coverage-minimum > 0 }}
+
+      - name: Pack
+        if: inputs.pack
+        shell: bash
+        run: dotnet pack -c "${{ inputs.configuration }}" --output artifacts/packages
+
+      - name: Upload packages
+        if: inputs.pack
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: artifacts/packages/*.nupkg

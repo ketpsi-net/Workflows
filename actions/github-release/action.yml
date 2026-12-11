@@ -1,0 +1,105 @@
+name: GitHub release from release notes
+description: >
+  Takes the notes of the tagged version from the repository's release notes file and publishes them as the tag's
+  GitHub release. A release that already exists for the tag is kept as it is, unless overwrite is true.
+  The job needs `permissions: contents: write`. Run it after actions/checkout.
+
+inputs:
+  tag:
+    description: The tag to release. Defaults to the tag that triggered the run.
+    required: false
+    default: ${{ github.ref_name }}
+  notes-file:
+    description: Release notes file, relative to the workspace.
+    required: false
+    default: release_notes.md
+  name:
+    description: Release title. Defaults to "<repository name> <tag>".
+    required: false
+    default: ''
+  overwrite:
+    description: Replace the notes of an existing release with the ones from the file.
+    required: false
+    default: 'false'
+  token:
+    description: Token used to read and write releases.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  url:
+    description: URL of the GitHub release.
+    value: ${{ steps.release.outputs.url }}
+  created:
+    description: "'true' when this run created or updated the release."
+    value: ${{ steps.release.outputs.created }}
+
+runs:
+  using: composite
+  steps:
+    - name: Publish GitHub release
+      id: release
+      uses: actions/github-script@v8
+      env:
+        TAG: ${{ inputs.tag }}
+        NOTES_FILE: ${{ inputs.notes-file }}
+        RELEASE_NAME: ${{ inputs.name }}
+        OVERWRITE: ${{ inputs.overwrite }}
+        EXTRACTOR: ${{ github.action_path }}/extract-release-notes.js
+      with:
+        github-token: ${{ inputs.token }}
+        script: |
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { extractReleaseNotes } = require(process.env.EXTRACTOR);
+
+          const tag = process.env.TAG;
+          const version = tag.replace(/^v/, '');
+          const { owner, repo } = context.repo;
+          const prerelease = version.includes('-');
+
+          let existing;
+          try {
+            existing = (await github.rest.repos.getReleaseByTag({ owner, repo, tag })).data;
+          } catch (error) {
+            if (error.status !== 404) throw error;
+          }
+
+          if (existing && process.env.OVERWRITE !== 'true') {
+            core.info(`Release ${tag} already exists; keeping its notes: ${existing.html_url}`);
+            core.setOutput('url', existing.html_url);
+            core.setOutput('created', 'false');
+            return;
+          }
+
+          const file = path.join(process.env.GITHUB_WORKSPACE, process.env.NOTES_FILE);
+          if (!fs.existsSync(file)) {
+            core.setFailed(`${process.env.NOTES_FILE} was not found; check out the repository first.`);
+            return;
+          }
+
+          let body;
+          try {
+            body = extractReleaseNotes(fs.readFileSync(file, 'utf8'), version);
+          } catch (error) {
+            core.setFailed(`${process.env.NOTES_FILE}: ${error.message}`);
+            return;
+          }
+
+          const release = {
+            owner,
+            repo,
+            tag_name: tag,
+            name: process.env.RELEASE_NAME || `${repo} ${tag}`,
+            body,
+            prerelease,
+            make_latest: prerelease ? 'false' : 'true',
+          };
+          const { data } = existing
+            ? await github.rest.repos.updateRelease({ ...release, release_id: existing.id })
+            : await github.rest.repos.createRelease(release);
+
+          core.info(`${existing ? 'Updated' : 'Created'} ${data.html_url}`);
+          await core.summary.addHeading(`${release.name}`, 3).addRaw(body).write();
+          core.setOutput('url', data.html_url);
+          core.setOutput('created', 'true');

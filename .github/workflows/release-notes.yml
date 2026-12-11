@@ -1,0 +1,115 @@
+# Publishes a tag's release notes:
+#   1. takes the tagged version's notes from the release notes file and publishes them as the tag's GitHub release
+#      (an existing release is kept as it is);
+#   2. tells the website repository, which imports the GitHub release into its release pages and redeploys.
+#
+#   jobs:
+#     nuget:
+#       uses: ketpsi-net/Workflows/.github/workflows/nuget-release.yml@v1
+#       ...
+#     release-notes:
+#       needs: nuget
+#       uses: ketpsi-net/Workflows/.github/workflows/release-notes.yml@v1
+#       permissions:
+#         contents: write
+#       with:
+#         website-repository: ${{ vars.WEBSITE_REPOSITORY }}
+#       secrets:
+#         website-token: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+#
+# website-token: a fine-grained token with "Contents: read and write" on the website repository only
+# (repository_dispatch needs it). Without website-repository the website step is skipped.
+
+name: Release notes
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner label.
+        type: string
+        default: ubuntu-latest
+      tag:
+        description: The tag to publish. Defaults to the tag that triggered the run.
+        type: string
+        default: ''
+      notes-file:
+        description: Release notes file.
+        type: string
+        default: release_notes.md
+      release-name:
+        description: GitHub release title. Defaults to "<repository name> <tag>".
+        type: string
+        default: ''
+      overwrite:
+        description: Replace the notes of an existing GitHub release with the ones from the file.
+        type: boolean
+        default: false
+      website-repository:
+        description: owner/name of the website repository to notify; empty skips it.
+        type: string
+        default: ''
+      website-event:
+        description: repository_dispatch event type the website listens to.
+        type: string
+        default: release-published
+    secrets:
+      website-token:
+        description: Token allowed to send repository_dispatch to the website repository.
+        required: false
+    outputs:
+      release-url:
+        description: URL of the GitHub release.
+        value: ${{ jobs.github-release.outputs.url }}
+
+permissions:
+  contents: write
+
+jobs:
+  github-release:
+    runs-on: ${{ inputs.runs-on }}
+    outputs:
+      url: ${{ steps.release.outputs.url }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: ${{ inputs.notes-file }}
+          sparse-checkout-cone-mode: false
+
+      - id: release
+        uses: ketpsi-net/Workflows/actions/github-release@v1
+        with:
+          tag: ${{ inputs.tag || github.ref_name }}
+          notes-file: ${{ inputs.notes-file }}
+          name: ${{ inputs.release-name }}
+          overwrite: ${{ inputs.overwrite }}
+
+  website:
+    needs: github-release
+    if: inputs.website-repository != ''
+    runs-on: ${{ inputs.runs-on }}
+    permissions: {}
+    steps:
+      - name: Notify ${{ inputs.website-repository }}
+        uses: actions/github-script@v8
+        env:
+          WEBSITE: ${{ inputs.website-repository }}
+          EVENT: ${{ inputs.website-event }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          HAS_TOKEN: ${{ secrets.website-token != '' }}
+        with:
+          github-token: ${{ secrets.website-token || github.token }}
+          script: |
+            if (process.env.HAS_TOKEN !== 'true') {
+              core.setFailed('website-token is not set: add the WEBSITE_DISPATCH_TOKEN secret.');
+              return;
+            }
+            const [owner, repo] = process.env.WEBSITE.split('/');
+            const payload = { repository: `${context.repo.owner}/${context.repo.repo}`, tag: process.env.TAG };
+            await github.rest.repos.createDispatchEvent({
+              owner,
+              repo,
+              event_type: process.env.EVENT,
+              client_payload: payload,
+            });
+            core.info(`Sent ${process.env.EVENT} ${JSON.stringify(payload)} to ${process.env.WEBSITE}.`);

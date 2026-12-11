@@ -1,0 +1,172 @@
+# Verifies a release tag, then packs and pushes NuGet packages in up to three stages.
+#
+# Packages in one stage are packed and pushed in parallel. When a later stage exists, each package waits until
+# nuget.org serves it, so the next stage can restore it (packages that reference siblings with
+# <PackageReference Version="$(Version)">).
+#
+# A stage is a JSON array of packages: { "project": "<csproj>", "build": "<projects to build first>" }.
+# "build" is optional; use it for source generators packed into analyzers/dotnet/cs.
+#
+#   on:
+#     push:
+#       tags: ['*.*.*', '*.*.*-preview.*']
+#   jobs:
+#     nuget:
+#       uses: ketpsi-net/Workflows/.github/workflows/nuget-release.yml@v1
+#       with:
+#         stage1: '[{ "project": "src/KetPsi.Mediator.Abstractions/KetPsi.Mediator.Abstractions.csproj" }]'
+#         stage2: |
+#           [{ "project": "src/KetPsi.Mediator/KetPsi.Mediator.csproj",
+#              "build": "src/KetPsi.Mediator.Generator/KetPsi.Mediator.Generator.csproj" }]
+#       secrets:
+#         nuget-api-key: ${{ secrets.NUGET_API_KEY }}
+
+name: NuGet release
+
+on:
+  workflow_call:
+    inputs:
+      stage1:
+        description: Packages of the first stage (JSON array).
+        type: string
+        required: true
+      stage2:
+        description: Packages that need the first stage on the feed (JSON array).
+        type: string
+        default: ''
+      stage3:
+        description: Packages that need the second stage on the feed (JSON array).
+        type: string
+        default: ''
+      runs-on:
+        description: Runner label.
+        type: string
+        default: self-hosted
+      dotnet-version:
+        description: SDK version(s) for actions/setup-dotnet, one per line. May be combined with global-json-file.
+        type: string
+        default: 11.x
+      global-json-file:
+        description: global.json pinning the SDK, e.g. global.json.
+        type: string
+        default: ''
+      verify-tag:
+        description: Check the tag against the branch flow and version.props before publishing.
+        type: boolean
+        default: true
+      version-file:
+        description: File holding <Version>, checked against the tag.
+        type: string
+        default: version.props
+      prerelease-pattern:
+        description: Extended regex a prerelease tag must match.
+        type: string
+        default: '^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$'
+    secrets:
+      nuget-api-key:
+        description: API key of the NuGet feed.
+        required: true
+      nuget-source:
+        description: Feed URL; nuget.org when not set.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ${{ inputs.runs-on }}
+    steps:
+      - uses: actions/checkout@v5
+        if: inputs.verify-tag
+
+      - uses: ketpsi-net/Workflows/actions/verify-release-tag@v1
+        if: inputs.verify-tag
+        with:
+          version-file: ${{ inputs.version-file }}
+          prerelease-pattern: ${{ inputs.prerelease-pattern }}
+
+  stage1:
+    needs: verify
+    runs-on: ${{ inputs.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(inputs.stage1) }}
+    name: ${{ matrix.package.project }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+          global-json-file: ${{ inputs.global-json-file }}
+      - id: pack
+        uses: ketpsi-net/Workflows/actions/nuget-pack@v1
+        with:
+          project: ${{ matrix.package.project }}
+          build-projects: ${{ matrix.package.build }}
+      - uses: ketpsi-net/Workflows/actions/nuget-push@v1
+        with:
+          package-path: ${{ steps.pack.outputs.package-path }}
+          api-key: ${{ secrets.nuget-api-key }}
+          source: ${{ secrets.nuget-source }}
+      - uses: ketpsi-net/Workflows/actions/nuget-wait@v1
+        if: inputs.stage2 != ''
+        with:
+          package-id: ${{ steps.pack.outputs.package-id }}
+
+  stage2:
+    needs: stage1
+    if: inputs.stage2 != ''
+    runs-on: ${{ inputs.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(inputs.stage2 || '[]') }}
+    name: ${{ matrix.package.project }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+          global-json-file: ${{ inputs.global-json-file }}
+      - id: pack
+        uses: ketpsi-net/Workflows/actions/nuget-pack@v1
+        with:
+          project: ${{ matrix.package.project }}
+          build-projects: ${{ matrix.package.build }}
+      - uses: ketpsi-net/Workflows/actions/nuget-push@v1
+        with:
+          package-path: ${{ steps.pack.outputs.package-path }}
+          api-key: ${{ secrets.nuget-api-key }}
+          source: ${{ secrets.nuget-source }}
+      - uses: ketpsi-net/Workflows/actions/nuget-wait@v1
+        if: inputs.stage3 != ''
+        with:
+          package-id: ${{ steps.pack.outputs.package-id }}
+
+  stage3:
+    needs: stage2
+    if: inputs.stage3 != ''
+    runs-on: ${{ inputs.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(inputs.stage3 || '[]') }}
+    name: ${{ matrix.package.project }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+          global-json-file: ${{ inputs.global-json-file }}
+      - id: pack
+        uses: ketpsi-net/Workflows/actions/nuget-pack@v1
+        with:
+          project: ${{ matrix.package.project }}
+          build-projects: ${{ matrix.package.build }}
+      - uses: ketpsi-net/Workflows/actions/nuget-push@v1
+        with:
+          package-path: ${{ steps.pack.outputs.package-path }}
+          api-key: ${{ secrets.nuget-api-key }}
+          source: ${{ secrets.nuget-source }}

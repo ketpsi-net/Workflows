@@ -1,0 +1,28 @@
+# Checks this repository: lints every workflow and action, and tests the release notes extractor.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: actionlint
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint -color
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Test the release notes extractor
+        run: node --test "actions/**/*.test.js"

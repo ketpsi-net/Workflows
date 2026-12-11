@@ -1,0 +1,63 @@
+name: Pack NuGet package
+description: Builds the given helper projects, then packs one .NET project into a NuGet package versioned from the tag.
+
+inputs:
+  project:
+    description: Path to the .csproj to pack.
+    required: true
+  build-projects:
+    description: Projects to build before packing (source generators, analyzers), one per line or comma-separated.
+    required: false
+    default: ''
+  version:
+    description: Package version. Defaults to the tag name.
+    required: false
+    default: ${{ github.ref_name }}
+  output:
+    description: Folder the .nupkg is written to.
+    required: false
+    default: pack
+
+outputs:
+  package-path:
+    description: Path of the packed .nupkg.
+    value: ${{ steps.pack.outputs.package-path }}
+  package-id:
+    description: Package id (the project file name).
+    value: ${{ steps.pack.outputs.package-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Pack
+      id: pack
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        BUILD_PROJECTS: ${{ inputs.build-projects }}
+        PACKAGE_VERSION: ${{ inputs.version }}
+        OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+
+        # Accept newlines and commas as separators.
+        while IFS= read -r proj; do
+          proj=$(echo "$proj" | xargs)
+          [ -z "$proj" ] && continue
+          echo "::group::Build $proj"
+          dotnet build "$proj" -c Release
+          echo "::endgroup::"
+        done < <(printf '%s\n' "$BUILD_PROJECTS" | tr ',' '\n')
+
+        echo "::group::Pack $PROJECT"
+        dotnet pack "$PROJECT" -c Release --output "$OUTPUT"
+        echo "::endgroup::"
+
+        PACKAGE_ID=$(basename "$PROJECT" .csproj)
+        PACKAGE_PATH="$OUTPUT/$PACKAGE_ID.$PACKAGE_VERSION.nupkg"
+        if [ ! -f "$PACKAGE_PATH" ]; then
+          echo "::error::Expected $PACKAGE_PATH, found: $(ls "$OUTPUT")"
+          exit 1
+        fi
+        echo "package-id=$PACKAGE_ID" >> "$GITHUB_OUTPUT"
+        echo "package-path=$PACKAGE_PATH" >> "$GITHUB_OUTPUT"

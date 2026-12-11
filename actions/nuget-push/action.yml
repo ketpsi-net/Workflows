@@ -1,0 +1,31 @@
+name: Push NuGet package
+description: Pushes a .nupkg to a NuGet feed, skipping versions that are already there.
+
+inputs:
+  package-path:
+    description: Path of the .nupkg to push.
+    required: true
+  api-key:
+    description: API key of the feed.
+    required: true
+  source:
+    description: Feed URL. Defaults to nuget.org.
+    required: false
+    default: https://api.nuget.org/v3/index.json
+
+runs:
+  using: composite
+  steps:
+    - name: Push
+      shell: bash
+      env:
+        PACKAGE_PATH: ${{ inputs.package-path }}
+        NUGET_API_KEY: ${{ inputs.api-key }}
+        NUGET_SOURCE: ${{ inputs.source }}
+      run: |
+        set -euo pipefail
+        if [ -z "$NUGET_API_KEY" ]; then
+          echo "::error::No NuGet API key was passed (secret NUGET_API_KEY)."
+          exit 1
+        fi
+        dotnet nuget push "$PACKAGE_PATH" --api-key "$NUGET_API_KEY" --source "${NUGET_SOURCE:-https://api.nuget.org/v3/index.json}" --skip-duplicate
