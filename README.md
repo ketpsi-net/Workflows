@@ -42,13 +42,15 @@ on:
 jobs:
   nuget:
     uses: ketpsi-net/Workflows/.github/workflows/nuget-release.yml@v1
+    permissions:
+      contents: read
+      id-token: write
     with:
+      nuget-user: ${{ vars.NUGET_USER }}
       stage1: '[{ "project": "src/KetPsi.Mediator.Abstractions/KetPsi.Mediator.Abstractions.csproj" }]'
       stage2: |
         [{ "project": "src/KetPsi.Mediator/KetPsi.Mediator.csproj",
            "build": "src/KetPsi.Mediator.Generator/KetPsi.Mediator.Generator.csproj" }]
-    secrets:
-      nuget-api-key: ${{ secrets.NUGET_API_KEY }}
 
   release-notes:
     needs: nuget
@@ -62,7 +64,34 @@ jobs:
 ```
 
 A reusable workflow can only narrow the caller's permissions, so a calling job must grant what the workflow needs
-(`dotnet-tests.yml`: `checks: write`, `pull-requests: write`; `release-notes.yml`: `contents: write`).
+(`dotnet-tests.yml`: `checks: write`, `pull-requests: write`; `nuget-release.yml`: `id-token: write`;
+`release-notes.yml`: `contents: write`).
+
+## NuGet trusted publishing
+
+`nuget-release.yml` holds no API key. Right before each push, [`NuGet/login`](https://github.com/NuGet/login)
+exchanges the job's GitHub OIDC token for a nuget.org API key that is valid for one hour.
+
+Setup on nuget.org, signed in as the account that owns the packages (*Account → Trusted Publishing*): add one GitHub
+Actions policy per package repository:
+
+| Field | Value |
+|---|---|
+| Repository Owner | `ketpsi-net` |
+| Repository | the package repository, e.g. `KetPsi.Mediator` |
+| Workflow File | `deploy.workflow.yml` (file name only) |
+| Environment | empty |
+
+A policy covers every package of the owner it is created for. A new policy is temporary for 7 days and becomes
+permanent after its first successful publish.
+
+The nuget.org docs don't say whether *Workflow File* is matched against the caller (`deploy.workflow.yml`) or against
+this repository's `nuget-release.yml`, which runs the login (GitHub puts the latter in the token's
+`job_workflow_ref` claim). If the first release's login step is rejected with a policy mismatch, add a second policy
+with *Workflow File* `nuget-release.yml` and the same owner and repository, then re-run the failed jobs.
+
+Set the organization variable `NUGET_USER` to the nuget.org user name (not the e-mail). The `NUGET_API_KEY` and
+`NUGET_SOURCE` secrets are no longer used; delete them, and revoke the key on nuget.org, once a release has gone through.
 
 ## Release notes → website
 
@@ -93,7 +122,7 @@ If a GitHub release already exists for the tag (for example, written by hand), i
    - variable `WEBSITE_REPOSITORY` = `<owner>/<website repository>`;
    - secret `WEBSITE_DISPATCH_TOKEN` = a fine-grained personal access token with access to **only** the website
      repository and **Contents: Read and write** (needed for `repository_dispatch`);
-   - secrets `NUGET_API_KEY` (and optionally `NUGET_SOURCE`) as today.
+   - variable `NUGET_USER` and the nuget.org policies (see [NuGet trusted publishing](#nuget-trusted-publishing)).
 3. **Website repository:** `.github/workflows/release-notes.yml` is in place, and *Settings → Actions → General →
    Workflow permissions* allows *Read and write*.
 4. **New product:** add it to the website's `content/releases/products.yml` and to the `products` map in

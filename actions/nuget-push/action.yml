@@ -6,7 +6,7 @@ inputs:
     description: Path of the .nupkg to push.
     required: true
   api-key:
-    description: API key of the feed.
+    description: API key of the feed, e.g. the temporary key from NuGet/login (trusted publishing).
     required: true
   source:
     description: Feed URL. Defaults to nuget.org.
@@ -25,7 +25,7 @@ runs:
       run: |
         set -euo pipefail
         if [ -z "$NUGET_API_KEY" ]; then
-          echo "::error::No NuGet API key was passed (secret NUGET_API_KEY)."
+          echo "::error::No NuGet API key was passed; run NuGet/login (trusted publishing) first."
           exit 1
         fi
         dotnet nuget push "$PACKAGE_PATH" --api-key "$NUGET_API_KEY" --source "${NUGET_SOURCE:-https://api.nuget.org/v3/index.json}" --skip-duplicate
