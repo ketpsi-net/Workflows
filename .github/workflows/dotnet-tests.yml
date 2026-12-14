@@ -3,7 +3,7 @@
 #
 #   jobs:
 #     tests:
-#       uses: ketpsi-net/Workflows/.github/workflows/dotnet-tests.yml@v1
+#       uses: ketpsi-net/Workflows/.github/workflows/dotnet-tests.yml@v2
 #       permissions:
 #         contents: read
 #         checks: write

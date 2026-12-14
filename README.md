@@ -3,7 +3,7 @@
 Shared GitHub Actions for the KetPsi repositories: reusable workflows and composite actions for testing, publishing
 NuGet packages and publishing release notes (to GitHub Releases and to the website).
 
-Repository: `ketpsi-net/Workflows`. Callers reference a major tag, e.g. `@v1`.
+Repository: `ketpsi-net/Workflows`. Callers reference a major tag, e.g. `@v2`.
 
 ## Contents
 
@@ -28,7 +28,7 @@ Repository: `ketpsi-net/Workflows`. Callers reference a major tag, e.g. `@v1`.
 | [`nuget-wait`](actions/nuget-wait/action.yml) | Polls the flat container API until a version is served. |
 | [`github-release`](actions/github-release/action.yml) | Extracts one version's notes and creates the GitHub release (keeps an existing one unless `overwrite`). |
 
-They are usable on their own: `uses: ketpsi-net/Workflows/actions/nuget-wait@v1`.
+They are usable on their own: `uses: ketpsi-net/Workflows/actions/nuget-wait@v2`.
 
 ## Using it in a package repository
 
@@ -42,7 +42,7 @@ on:
 
 jobs:
   pack:
-    uses: ketpsi-net/Workflows/.github/workflows/nuget-pack.yml@v1
+    uses: ketpsi-net/Workflows/.github/workflows/nuget-pack.yml@v2
     with:
       # One project per line, in dependency order; after "|" the projects to build first.
       packages: |
@@ -56,13 +56,13 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: ketpsi-net/Workflows/actions/nuget-publish@v1
+      - uses: ketpsi-net/Workflows/actions/nuget-publish@v2
         with:
           nuget-user: ${{ vars.NUGET_USER }}
 
   release-notes:
     needs: push
-    uses: ketpsi-net/Workflows/.github/workflows/release-notes.yml@v1
+    uses: ketpsi-net/Workflows/.github/workflows/release-notes.yml@v2
     permissions:
       contents: write
     with:
@@ -125,7 +125,7 @@ If a GitHub release already exists for the tag (for example, written by hand), i
 ### One-time setup
 
 1. **This repository** is public (or, if private, *Settings → Actions → General → Access* allows the `ketpsi-net`
-   repositories). Tag it: `git tag v1 && git push origin v1`; move `v1` forward for compatible changes.
+   repositories). Tag it with the major version (`git tag v2 && git push origin v2`); move that tag forward for compatible changes and start a new major (`v3`) for breaking ones.
 2. **Organization `ketpsi-net`** (or each package repository):
    - variable `WEBSITE_REPOSITORY` = `<owner>/<website repository>`;
    - secret `WEBSITE_DISPATCH_TOKEN` = a fine-grained personal access token with access to **only** the website
@@ -141,4 +141,4 @@ To re-send a release by hand, run **release-notes** in the website repository's 
 ## Developing
 
 `ci.yml` lints every workflow with actionlint and runs `node --test "actions/**/*.test.js"`.
-Tag `v1` only after a caller has run the change from a branch ref (`@my-branch`).
+Move the major tag only after a caller has run the change from a branch ref (`@my-branch`).

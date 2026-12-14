@@ -5,11 +5,11 @@
 #
 #   jobs:
 #     nuget:
-#       uses: ketpsi-net/Workflows/.github/workflows/nuget-release.yml@v1
+#       uses: ketpsi-net/Workflows/.github/workflows/nuget-release.yml@v2
 #       ...
 #     release-notes:
 #       needs: nuget
-#       uses: ketpsi-net/Workflows/.github/workflows/release-notes.yml@v1
+#       uses: ketpsi-net/Workflows/.github/workflows/release-notes.yml@v2
 #       permissions:
 #         contents: write
 #       with:
@@ -77,7 +77,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - id: release
-        uses: ketpsi-net/Workflows/actions/github-release@v1
+        uses: ketpsi-net/Workflows/actions/github-release@v2
         with:
           tag: ${{ inputs.tag || github.ref_name }}
           notes-file: ${{ inputs.notes-file }}

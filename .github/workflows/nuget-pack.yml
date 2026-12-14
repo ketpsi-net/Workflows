@@ -8,7 +8,7 @@
 #       tags: ['*.*.*', '*.*.*-preview.*']
 #   jobs:
 #     pack:
-#       uses: ketpsi-net/Workflows/.github/workflows/nuget-pack.yml@v1
+#       uses: ketpsi-net/Workflows/.github/workflows/nuget-pack.yml@v2
 #       with:
 #         packages: |
 #           src/KetPsi.Mediator.Abstractions/KetPsi.Mediator.Abstractions.csproj
@@ -19,7 +19,7 @@
 #       permissions:
 #         id-token: write
 #       steps:
-#         - uses: ketpsi-net/Workflows/actions/nuget-publish@v1
+#         - uses: ketpsi-net/Workflows/actions/nuget-publish@v2
 #           with:
 #             nuget-user: ${{ vars.NUGET_USER }}
 #
@@ -83,7 +83,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: ketpsi-net/Workflows/actions/verify-release-tag@v1
+      - uses: ketpsi-net/Workflows/actions/verify-release-tag@v2
         if: inputs.verify-tag
         with:
           version-file: ${{ inputs.version-file }}

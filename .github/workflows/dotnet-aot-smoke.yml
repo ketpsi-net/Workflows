@@ -3,7 +3,7 @@
 #
 #   jobs:
 #     aot:
-#       uses: ketpsi-net/Workflows/.github/workflows/dotnet-aot-smoke.yml@v1
+#       uses: ketpsi-net/Workflows/.github/workflows/dotnet-aot-smoke.yml@v2
 #       with:
 #         project: benchmarks/KetPsi.Endpoints.Http.AotSmoke/KetPsi.Endpoints.Http.AotSmoke.csproj
 #         run-arguments: --smoke
