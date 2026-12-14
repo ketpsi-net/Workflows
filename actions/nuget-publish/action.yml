@@ -1,0 +1,57 @@
+name: Publish NuGet packages (trusted publishing)
+description: >
+  Downloads the packages packed by the nuget-pack workflow, gets a one-hour nuget.org API key through trusted
+  publishing (NuGet/login) and pushes them in the order they were packed. Run it in a job of the package repository's
+  own workflow file (the one the nuget.org policy names), with `permissions: id-token: write`.
+
+inputs:
+  nuget-user:
+    description: The nuget.org user name that created the trusted publishing policy (not the e-mail).
+    required: true
+  artifact-name:
+    description: Artifact uploaded by the nuget-pack workflow.
+    required: false
+    default: nuget-packages
+  source:
+    description: Feed URL.
+    required: false
+    default: https://api.nuget.org/v3/index.json
+  dotnet-version:
+    description: SDK used to push; empty uses the runner's.
+    required: false
+    default: 11.x
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-dotnet@v5
+      if: inputs.dotnet-version != ''
+      with:
+        dotnet-version: ${{ inputs.dotnet-version }}
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/nuget-publish
+
+    # Right before the push: the temporary key is valid for one hour.
+    - name: NuGet login (OIDC)
+      id: login
+      uses: NuGet/login@v1
+      with:
+        user: ${{ inputs.nuget-user }}
+
+    - name: Push
+      shell: bash
+      env:
+        DIR: ${{ runner.temp }}/nuget-publish
+        NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        NUGET_SOURCE: ${{ inputs.source }}
+      run: |
+        set -euo pipefail
+        while IFS= read -r package; do
+          package=$(echo "$package" | xargs)
+          [ -z "$package" ] && continue
+          echo "Pushing $package"
+          dotnet nuget push "$DIR/$package" --api-key "$NUGET_API_KEY" --source "$NUGET_SOURCE" --skip-duplicate
+        done < "$DIR/push-order.txt"

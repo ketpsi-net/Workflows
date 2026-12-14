@@ -1,0 +1,147 @@
+# Verifies a release tag, packs NuGet packages in order and uploads them as one artifact.
+#
+# Pushing is not done here: nuget.org trusted publishing only trusts a token whose workflow file is in the package's
+# own repository, so the push runs in a job of the caller's workflow with the nuget-publish action:
+#
+#   on:
+#     push:
+#       tags: ['*.*.*', '*.*.*-preview.*']
+#   jobs:
+#     pack:
+#       uses: ketpsi-net/Workflows/.github/workflows/nuget-pack.yml@v1
+#       with:
+#         packages: |
+#           src/KetPsi.Mediator.Abstractions/KetPsi.Mediator.Abstractions.csproj
+#           src/KetPsi.Mediator/KetPsi.Mediator.csproj | src/KetPsi.Mediator.Generator/KetPsi.Mediator.Generator.csproj
+#     push:
+#       needs: pack
+#       runs-on: self-hosted
+#       permissions:
+#         id-token: write
+#       steps:
+#         - uses: ketpsi-net/Workflows/actions/nuget-publish@v1
+#           with:
+#             nuget-user: ${{ vars.NUGET_USER }}
+#
+# `packages` lists one project per line, in dependency order. After a "|", list the projects to build first
+# (source generators packed into analyzers/dotnet/cs), comma-separated. Each package is restored from the packages
+# packed before it, through a local folder feed, so packages that reference siblings with
+# <PackageReference Version="$(Version)"> pack without waiting for nuget.org.
+
+name: NuGet pack
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: Projects to pack, one per line in dependency order; "project | build1, build2".
+        type: string
+        required: true
+      runs-on:
+        description: Runner label.
+        type: string
+        default: self-hosted
+      dotnet-version:
+        description: SDK version(s) for actions/setup-dotnet, one per line. May be combined with global-json-file.
+        type: string
+        default: 11.x
+      global-json-file:
+        description: global.json pinning the SDK, e.g. global.json.
+        type: string
+        default: ''
+      version:
+        description: Package version. Defaults to the tag name.
+        type: string
+        default: ''
+      verify-tag:
+        description: Check the tag against the branch flow and version.props before packing.
+        type: boolean
+        default: true
+      version-file:
+        description: File holding <Version>, checked against the tag.
+        type: string
+        default: version.props
+      prerelease-pattern:
+        description: Extended regex a prerelease tag must match.
+        type: string
+        default: '^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$'
+      artifact-name:
+        description: Name of the uploaded artifact.
+        type: string
+        default: nuget-packages
+    outputs:
+      artifact-name:
+        description: Name of the artifact holding the packages and push-order.txt.
+        value: ${{ inputs.artifact-name }}
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ${{ inputs.runs-on }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ketpsi-net/Workflows/actions/verify-release-tag@v1
+        if: inputs.verify-tag
+        with:
+          version-file: ${{ inputs.version-file }}
+          prerelease-pattern: ${{ inputs.prerelease-pattern }}
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+          global-json-file: ${{ inputs.global-json-file }}
+
+      - name: Pack
+        shell: bash
+        env:
+          PACKAGES: ${{ inputs.packages }}
+          PACKAGE_VERSION: ${{ inputs.version || github.ref_name }}
+          # A clean package cache, so siblings come from this run's feed and never from an older, cached build.
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
+        run: |
+          set -euo pipefail
+          feed="$GITHUB_WORKSPACE/pack"
+          rm -rf "$feed" "$NUGET_PACKAGES"
+          mkdir -p "$feed"
+          restore=(-p:RestoreAdditionalProjectSources="$feed")
+
+          while IFS= read -r line; do
+            line=$(echo "$line" | xargs)
+            [ -z "$line" ] && continue
+            project=$(echo "${line%%|*}" | xargs)
+            build=""
+            [[ $line == *"|"* ]] && build="${line#*|}"
+
+            while IFS= read -r proj; do
+              proj=$(echo "$proj" | xargs)
+              [ -z "$proj" ] && continue
+              echo "::group::Build $proj"
+              dotnet build "$proj" -c Release "${restore[@]}"
+              echo "::endgroup::"
+            done < <(printf '%s\n' "$build" | tr ',' '\n')
+
+            echo "::group::Pack $project"
+            dotnet pack "$project" -c Release --output "$feed" "${restore[@]}"
+            echo "::endgroup::"
+
+            package="$(basename "$project" .csproj).$PACKAGE_VERSION.nupkg"
+            if [ ! -f "$feed/$package" ]; then
+              echo "::error::Expected $feed/$package, found: $(ls "$feed")"
+              exit 1
+            fi
+            echo "$package" >> "$feed/push-order.txt"
+          done <<< "$PACKAGES"
+
+          echo "Packed:"; cat "$feed/push-order.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: |
+            pack/*.nupkg
+            pack/push-order.txt
+          if-no-files-found: error
+          retention-days: 5

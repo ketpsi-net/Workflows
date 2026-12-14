@@ -14,7 +14,7 @@ Repository: `ketpsi-net/Workflows`. Callers reference a major tag, e.g. `@v1`.
 | [`branch-flow.yml`](.github/workflows/branch-flow.yml) | Says whether a pull request's checks should run under the `feature → dev → release/* → main` flow. Promotion PRs skip. Output: `should-run`. |
 | [`dotnet-tests.yml`](.github/workflows/dotnet-tests.yml) | Builds and tests (listed projects or the whole solution), TRX check report, merged Cobertura coverage with a minimum, optional pack. |
 | [`dotnet-aot-smoke.yml`](.github/workflows/dotnet-aot-smoke.yml) | Publishes an app with Native AOT per framework, fails on IL2xxx/IL3xxx warnings, runs the binary. |
-| [`nuget-release.yml`](.github/workflows/nuget-release.yml) | Verifies the tag, then packs and pushes packages in up to three dependency stages, waiting for nuget.org between stages. |
+| [`nuget-pack.yml`](.github/workflows/nuget-pack.yml) | Verifies the tag, packs packages in dependency order (each restores the earlier ones from a local feed) and uploads them as one artifact. |
 | [`release-notes.yml`](.github/workflows/release-notes.yml) | Publishes the tag's notes from `release_notes.md` as the GitHub release, then tells the website to import it. |
 
 ### Composite actions (`actions/`)
@@ -23,6 +23,7 @@ Repository: `ketpsi-net/Workflows`. Callers reference a major tag, e.g. `@v1`.
 |---|---|
 | [`verify-release-tag`](actions/verify-release-tag/action.yml) | Stable tags on the tip of `main`, `-preview.N` tags on the tip of a release branch, tag equal to `<Version>` in `version.props`. |
 | [`nuget-pack`](actions/nuget-pack/action.yml) | Builds helper projects (generators), packs a project at the tag's version. Outputs `package-path`, `package-id`. |
+| [`nuget-publish`](actions/nuget-publish/action.yml) | Downloads the `nuget-pack` artifact, logs in with trusted publishing (`NuGet/login`) and pushes the packages in order. |
 | [`nuget-push`](actions/nuget-push/action.yml) | Pushes a package with `--skip-duplicate`. |
 | [`nuget-wait`](actions/nuget-wait/action.yml) | Polls the flat container API until a version is served. |
 | [`github-release`](actions/github-release/action.yml) | Extracts one version's notes and creates the GitHub release (keeps an existing one unless `overwrite`). |
@@ -40,20 +41,27 @@ on:
     tags: ['*.*.*', '*.*.*-preview.*']
 
 jobs:
-  nuget:
-    uses: ketpsi-net/Workflows/.github/workflows/nuget-release.yml@v1
-    permissions:
-      contents: read
-      id-token: write
+  pack:
+    uses: ketpsi-net/Workflows/.github/workflows/nuget-pack.yml@v1
     with:
-      nuget-user: ${{ vars.NUGET_USER }}
-      stage1: '[{ "project": "src/KetPsi.Mediator.Abstractions/KetPsi.Mediator.Abstractions.csproj" }]'
-      stage2: |
-        [{ "project": "src/KetPsi.Mediator/KetPsi.Mediator.csproj",
-           "build": "src/KetPsi.Mediator.Generator/KetPsi.Mediator.Generator.csproj" }]
+      # One project per line, in dependency order; after "|" the projects to build first.
+      packages: |
+        src/KetPsi.Mediator.Abstractions/KetPsi.Mediator.Abstractions.csproj
+        src/KetPsi.Mediator/KetPsi.Mediator.csproj | src/KetPsi.Mediator.Generator/KetPsi.Mediator.Generator.csproj
+
+  # Trusted publishing: this job must be in this repository's own workflow file (see below).
+  push:
+    needs: pack
+    runs-on: self-hosted
+    permissions:
+      id-token: write
+    steps:
+      - uses: ketpsi-net/Workflows/actions/nuget-publish@v1
+        with:
+          nuget-user: ${{ vars.NUGET_USER }}
 
   release-notes:
-    needs: nuget
+    needs: push
     uses: ketpsi-net/Workflows/.github/workflows/release-notes.yml@v1
     permissions:
       contents: write
@@ -64,16 +72,20 @@ jobs:
 ```
 
 A reusable workflow can only narrow the caller's permissions, so a calling job must grant what the workflow needs
-(`dotnet-tests.yml`: `checks: write`, `pull-requests: write`; `nuget-release.yml`: `id-token: write`;
-`release-notes.yml`: `contents: write`).
+(`dotnet-tests.yml`: `checks: write`, `pull-requests: write`; `release-notes.yml`: `contents: write`).
 
 ## NuGet trusted publishing
 
-`nuget-release.yml` holds no API key. Right before each push, [`NuGet/login`](https://github.com/NuGet/login)
-exchanges the job's GitHub OIDC token for a nuget.org API key that is valid for one hour.
+No API key is stored. Right before pushing, [`NuGet/login`](https://github.com/NuGet/login) exchanges the job's GitHub
+OIDC token for a nuget.org API key that is valid for one hour.
 
-Setup on nuget.org, signed in as the account that owns the packages (*Account → Trusted Publishing*): add one GitHub
-Actions policy per package repository:
+nuget.org checks the token's `job_workflow_ref` claim: the workflow file that defines the job must be in the policy's
+repository. A job defined in a reusable workflow of this repository carries `ketpsi-net/Workflows/...` and is
+rejected, so packing is shared (`nuget-pack.yml`) but the push runs in a job of the package repository's own
+`deploy.workflow.yml`, through the `nuget-publish` action (a composite action runs inside the caller's job).
+
+On nuget.org, signed in as the account that owns the packages (*Account → Trusted Publishing*), add one GitHub Actions
+policy per package repository:
 
 | Field | Value |
 |---|---|
@@ -85,22 +97,18 @@ Actions policy per package repository:
 A policy covers every package of the owner it is created for. A new policy is temporary for 7 days and becomes
 permanent after its first successful publish.
 
-The nuget.org docs don't say whether *Workflow File* is matched against the caller (`deploy.workflow.yml`) or against
-this repository's `nuget-release.yml`, which runs the login (GitHub puts the latter in the token's
-`job_workflow_ref` claim). If the first release's login step is rejected with a policy mismatch, add a second policy
-with *Workflow File* `nuget-release.yml` and the same owner and repository, then re-run the failed jobs.
-
-Set the organization variable `NUGET_USER` to the nuget.org user name (not the e-mail). The `NUGET_API_KEY` and
-`NUGET_SOURCE` secrets are no longer used; delete them, and revoke the key on nuget.org, once a release has gone through.
+Set the variable (not secret) `NUGET_USER` to the nuget.org user name that created the policies (not the e-mail).
+The `NUGET_API_KEY` and `NUGET_SOURCE` secrets are no longer used; delete them, and revoke the key on nuget.org, once a
+release has gone through.
 
 ## Release notes → website
 
 ```
-tag pushed ─► nuget-release.yml ─► release-notes.yml
-                                     ├─ github-release: notes of the tag from release_notes.md → GitHub release
-                                     └─ website: repository_dispatch "release-published" { repository, tag }
-                                                   │
-website repo: .github/workflows/release-notes.yml ◄┘
+tag pushed ─► nuget-pack.yml ─► push (nuget-publish) ─► release-notes.yml
+                                                          ├─ github-release: notes of the tag from release_notes.md → GitHub release
+                                                          └─ website: repository_dispatch "release-published" { repository, tag }
+                                                                        │
+website repo: .github/workflows/release-notes.yml ◄─────────────────────┘
   downloads the product's GitHub Releases → tools/releases/import-github-releases.mjs --repository --version
   → web/content/releases/<product>/<version>.md → content build check → commit to main → runs web.yml (deploy)
 ```
