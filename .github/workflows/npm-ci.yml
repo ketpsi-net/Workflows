@@ -1,0 +1,74 @@
+# Installs, checks, tests and builds an npm repository: runs the given commands in order.
+#
+#   on:
+#     push:
+#       branches: [dev]
+#     pull_request:
+#   jobs:
+#     ci:
+#       uses: ketpsi-net/Workflows/.github/workflows/npm-ci.yml@v2
+#       with:
+#         commands: |
+#           npm ci
+#           npm run typecheck
+#           npm test
+#           npm run build
+#           npm --prefix packages/angular ci
+#           npm run build:angular
+#           npm run test:angular
+
+name: npm CI
+
+on:
+  workflow_call:
+    inputs:
+      commands:
+        description: Commands to run from the repository root, one per line, in order.
+        type: string
+        default: |
+          npm ci
+          npm run typecheck --if-present
+          npm test
+          npm run build --if-present
+      runs-on:
+        description: Runner label.
+        type: string
+        default: ubuntu-latest
+      node-version:
+        description: Node.js version for actions/setup-node.
+        type: string
+        default: '24'
+      cache-dependency-path:
+        description: Lock files that key the npm cache, one per line.
+        type: string
+        default: package-lock.json
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ${{ inputs.runs-on }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.cache-dependency-path }}
+
+      - name: Run
+        shell: bash
+        env:
+          COMMANDS: ${{ inputs.commands }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r command; do
+            command="${command#"${command%%[![:space:]]*}"}"   # trim leading
+            command="${command%"${command##*[![:space:]]}"}"   # and trailing white space
+            [ -z "$command" ] && continue
+            echo "::group::$command"
+            bash -euo pipefail -c "$command"
+            echo "::endgroup::"
+          done <<< "$COMMANDS"

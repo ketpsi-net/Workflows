@@ -1,0 +1,84 @@
+name: Publish npm packages (trusted publishing)
+description: >
+  Downloads the tarballs packed by the npm-pack workflow and publishes them in order with npm trusted publishing
+  (OIDC, no token) and provenance. Versions already on the registry are skipped, so a release that stopped halfway can
+  be re-run. Prereleases are published under the "next" dist-tag. Run it in a job of the package repository's own
+  workflow file (the one the npm trusted publisher names), on a GitHub-hosted runner, with
+  `permissions: id-token: write`.
+
+inputs:
+  artifact-name:
+    description: Artifact uploaded by the npm-pack workflow.
+    required: false
+    default: npm-packages
+  dist-tag:
+    description: dist-tag to publish under. Empty means "next" for a prerelease version and "latest" otherwise.
+    required: false
+    default: ''
+  node-version:
+    description: Node.js version. npm 11.5.1 or later is needed for trusted publishing; older npm is upgraded.
+    required: false
+    default: '24'
+  provenance:
+    description: Publish with a provenance statement.
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Check the runner
+      shell: bash
+      env:
+        RUNNER_KIND: ${{ runner.environment }}
+      run: |
+        if [ "$RUNNER_KIND" != "github-hosted" ]; then
+          echo "::error::npm trusted publishing and provenance need a GitHub-hosted runner (runs-on: ubuntu-latest); this one is $RUNNER_KIND."
+          exit 1
+        fi
+
+    - uses: actions/setup-node@v5
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Ensure npm 11.5.1 or later
+      shell: bash
+      run: |
+        set -euo pipefail
+        current=$(npm --version)
+        if ! node -e 'const [a,b,c]=process.argv[1].split(".").map(Number);process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$current"; then
+          echo "npm $current is too old for trusted publishing; upgrading."
+          npm install -g npm@^11.5.1
+        fi
+        npm --version
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/npm-publish
+
+    - name: Publish
+      shell: bash
+      env:
+        DIR: ${{ runner.temp }}/npm-publish
+        DIST_TAG: ${{ inputs.dist-tag }}
+        PROVENANCE: ${{ inputs.provenance }}
+      run: |
+        set -euo pipefail
+        flags=(--access public)
+        [ "$PROVENANCE" = "true" ] && flags+=(--provenance)
+
+        while IFS=$'\t' read -r name version file; do
+          [ -z "$name" ] && continue
+          if [ "$(npm view "$name@$version" version 2>/dev/null || true)" = "$version" ]; then
+            echo "$name@$version is already on the registry; skipping."
+            continue
+          fi
+          tag="$DIST_TAG"
+          if [ -z "$tag" ]; then
+            if [[ $version == *-* ]]; then tag=next; else tag=latest; fi
+          fi
+          echo "::group::Publish $name@$version (dist-tag $tag)"
+          npm publish "$DIR/$file" --tag "$tag" "${flags[@]}"
+          echo "::endgroup::"
+        done < "$DIR/publish-order.txt"

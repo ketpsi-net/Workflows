@@ -15,6 +15,8 @@ Repository: `ketpsi-net/Workflows`. Callers reference a major tag, e.g. `@v2`.
 | [`dotnet-tests.yml`](.github/workflows/dotnet-tests.yml) | Builds and tests (listed projects or the whole solution), TRX check report, merged Cobertura coverage with a minimum, optional pack. |
 | [`dotnet-aot-smoke.yml`](.github/workflows/dotnet-aot-smoke.yml) | Publishes an app with Native AOT per framework, fails on IL2xxx/IL3xxx warnings, runs the binary. |
 | [`nuget-pack.yml`](.github/workflows/nuget-pack.yml) | Verifies the tag, packs packages in dependency order (each restores the earlier ones from a local feed) and uploads them as one artifact. |
+| [`npm-ci.yml`](.github/workflows/npm-ci.yml) | Runs install, typecheck, test and build commands of an npm repository, in order. |
+| [`npm-pack.yml`](.github/workflows/npm-pack.yml) | Verifies the tag, builds and tests, checks every package version equals the tag, packs the packages in order and uploads the tarballs. |
 | [`release-notes.yml`](.github/workflows/release-notes.yml) | Publishes the tag's notes from `release_notes.md` as the GitHub release, then tells the website to import it. |
 
 ### Composite actions (`actions/`)
@@ -24,6 +26,7 @@ Repository: `ketpsi-net/Workflows`. Callers reference a major tag, e.g. `@v2`.
 | [`verify-release-tag`](actions/verify-release-tag/action.yml) | Stable tags on the tip of `main`, `-preview.N` tags on the tip of a release branch, tag equal to `<Version>` in `version.props`. |
 | [`nuget-pack`](actions/nuget-pack/action.yml) | Builds helper projects (generators), packs a project at the tag's version. Outputs `package-path`, `package-id`. |
 | [`nuget-publish`](actions/nuget-publish/action.yml) | Downloads the `nuget-pack` artifact, logs in with trusted publishing (`NuGet/login`) and pushes the packages in order. |
+| [`npm-publish`](actions/npm-publish/action.yml) | Publishes the `npm-pack` tarballs in order with npm trusted publishing and provenance; skips published versions, prereleases go to `next`. |
 | [`nuget-push`](actions/nuget-push/action.yml) | Pushes a package with `--skip-duplicate`. |
 | [`nuget-wait`](actions/nuget-wait/action.yml) | Polls the flat container API until a version is served. |
 | [`github-release`](actions/github-release/action.yml) | Extracts one version's notes and creates the GitHub release (keeps an existing one unless `overwrite`). |
@@ -100,6 +103,48 @@ permanent after its first successful publish.
 Set the variable (not secret) `NUGET_USER` to the nuget.org user name that created the policies (not the e-mail).
 The `NUGET_API_KEY` and `NUGET_SOURCE` secrets are no longer used; delete them, and revoke the key on nuget.org, once a
 release has gone through.
+
+## npm packages
+
+Same split as NuGet: `npm-pack.yml` builds and packs, and the publish runs in a job of the package repository's own
+deploy workflow through the `npm-publish` action, because npm trusted publishing names that workflow file.
+
+```yaml
+on:
+  push:
+    tags: ['*.*.*', '*.*.*-preview.*']
+
+jobs:
+  pack:
+    uses: ketpsi-net/Workflows/.github/workflows/npm-pack.yml@v2
+    with:
+      commands: |
+        npm ci
+        npm run typecheck
+        npm test
+        npm run build
+      # One folder per line, in publishing order; after "|" a command to run before packing that folder.
+      packages: |
+        packages/core
+        packages/ui
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: ketpsi-net/Workflows/actions/npm-publish@v2
+```
+
+- **GitHub-hosted runner:** npm trusted publishing and provenance don't support self-hosted runners, so the `publish`
+  job must use `ubuntu-latest` (the action fails early otherwise). The npm workflows default to `ubuntu-latest` too.
+- **npmjs.com setup:** on each package's *Settings → Trusted publishing*, add GitHub Actions with organization
+  `ketpsi-net`, the repository, workflow file `deploy.workflow.yml` and no environment. A package must exist on the
+  registry before a trusted publisher can be added, so publish a new package's first version by hand.
+- **Versions and dist-tags:** every package's `package.json` version must equal the tag (a leading `v` is ignored).
+  Prereleases are published under `next`, releases under `latest`. Versions already on the registry are skipped.
+- Provenance needs a public source repository.
 
 ## Release notes → website
 

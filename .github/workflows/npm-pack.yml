@@ -1,0 +1,176 @@
+# Verifies a release tag, builds and tests, then packs npm packages in order and uploads the tarballs as one artifact.
+#
+# Publishing is not done here: npm trusted publishing names the workflow file that publishes, and that must be the
+# package repository's own, so the publish runs in a job of the caller's workflow with the npm-publish action:
+#
+#   on:
+#     push:
+#       tags: ['*.*.*', '*.*.*-preview.*']
+#   jobs:
+#     pack:
+#       uses: ketpsi-net/Workflows/.github/workflows/npm-pack.yml@v2
+#       with:
+#         commands: |
+#           npm ci
+#           npm test
+#           npm run build
+#         packages: |
+#           packages/core
+#           packages/ui
+#     publish:
+#       needs: pack
+#       runs-on: ubuntu-latest        # npm trusted publishing and provenance need a GitHub-hosted runner
+#       permissions:
+#         id-token: write
+#       steps:
+#         - uses: ketpsi-net/Workflows/actions/npm-publish@v2
+#
+# `packages` lists one package folder per line, in publishing order (a package after the packages it depends on).
+# After a "|", give a command to run from the repository root before packing that folder, for build output that npm
+# lifecycle scripts don't prepare, e.g.
+#   packages/angular/dist/ui-angular | node scripts/package-files.mjs add packages/angular/dist/ui-angular packages/angular/projects/ui-angular
+# Every package's version must equal the tag (without a leading "v").
+
+name: npm pack
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: Package folders, one per line in publishing order; "folder | command to run before packing".
+        type: string
+        required: true
+      commands:
+        description: Install, test and build commands to run from the repository root before packing, one per line.
+        type: string
+        default: |
+          npm ci
+          npm run typecheck --if-present
+          npm test
+          npm run build --if-present
+      runs-on:
+        description: Runner label.
+        type: string
+        default: ubuntu-latest
+      node-version:
+        description: Node.js version for actions/setup-node.
+        type: string
+        default: '24'
+      cache-dependency-path:
+        description: Lock files that key the npm cache, one per line.
+        type: string
+        default: package-lock.json
+      verify-tag:
+        description: Check the tag against the branch flow before packing.
+        type: boolean
+        default: true
+      prerelease-pattern:
+        description: Extended regex a prerelease tag must match.
+        type: string
+        default: '^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$'
+      artifact-name:
+        description: Name of the uploaded artifact.
+        type: string
+        default: npm-packages
+    outputs:
+      artifact-name:
+        description: Name of the artifact holding the tarballs and publish-order.txt.
+        value: ${{ inputs.artifact-name }}
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ${{ inputs.runs-on }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # Branch flow only; the versions are package.json versions, checked after the build below.
+      - uses: ketpsi-net/Workflows/actions/verify-release-tag@v2
+        if: inputs.verify-tag
+        with:
+          version-file: ''
+          prerelease-pattern: ${{ inputs.prerelease-pattern }}
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.cache-dependency-path }}
+
+      - name: Build and test
+        shell: bash
+        env:
+          COMMANDS: ${{ inputs.commands }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r command; do
+            command="${command#"${command%%[![:space:]]*}"}"
+            command="${command%"${command##*[![:space:]]}"}"
+            [ -z "$command" ] && continue
+            echo "::group::$command"
+            bash -euo pipefail -c "$command"
+            echo "::endgroup::"
+          done <<< "$COMMANDS"
+
+      - name: Pack
+        shell: bash
+        env:
+          PACKAGES: ${{ inputs.packages }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/npm-pack"
+          rm -rf "$out"
+          mkdir -p "$out"
+          version="${TAG#v}"
+          : > "$out/publish-order.txt"
+
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [ -z "$line" ] && continue
+            dir="${line%%|*}"; dir="${dir%"${dir##*[![:space:]]}"}"
+            before=""
+            [[ $line == *"|"* ]] && before="${line#*|}"
+
+            if [ ! -f "$dir/package.json" ]; then
+              echo "::error::$dir/package.json not found; check the packages input and the build commands."
+              exit 1
+            fi
+            name=$(node -p "require('./$dir/package.json').name")
+            pkg_version=$(node -p "require('./$dir/package.json').version")
+            if [ "$pkg_version" != "$version" ]; then
+              echo "::error file=$dir/package.json::$name is $pkg_version, but the tag is $TAG."
+              exit 1
+            fi
+
+            if [ -n "${before// /}" ]; then
+              echo "::group::Prepare $dir"
+              bash -euo pipefail -c "$before"
+              echo "::endgroup::"
+            fi
+
+            echo "::group::Pack $name@$pkg_version"
+            # Lifecycle scripts (prepack/postpack) print to stdout too, so the tarball name is derived, not parsed.
+            (cd "$dir" && npm pack --pack-destination "$out" 1>&2)
+            echo "::endgroup::"
+            file="$(echo "${name#@}" | tr '/' '-')-$pkg_version.tgz"
+            if [ ! -f "$out/$file" ]; then
+              echo "::error::Expected $out/$file, found: $(ls "$out")"
+              exit 1
+            fi
+            printf '%s\t%s\t%s\n' "$name" "$pkg_version" "$file" >> "$out/publish-order.txt"
+          done <<< "$PACKAGES"
+
+          echo "Packed (name, version, file):"; cat "$out/publish-order.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: |
+            npm-pack/*.tgz
+            npm-pack/publish-order.txt
+          if-no-files-found: error
+          retention-days: 5
